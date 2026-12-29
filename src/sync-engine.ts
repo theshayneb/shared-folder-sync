@@ -12,6 +12,7 @@ export interface LocalStore {
 	list(): Promise<LocalFile[]>;
 	/** Returns null when the file doesn't exist. */
 	read(path: string): Promise<string | null>;
+	hasFolder(path: string): boolean;
 	/** Creates or overwrites the file, creating parent folders. */
 	write(path: string, content: string): Promise<void>;
 	remove(path: string): Promise<void>;
@@ -89,12 +90,30 @@ export interface SyncSummary {
 	merged: number;
 	/** The share's paths according to the mailbox, from the last response. */
 	remoteScope: ShareScope | null;
+	/** Set when nothing was synced because these deletions need a yes first. */
+	hold: DeletionHold | null;
+}
+
+/**
+ * Deletions that look like a mistake: a shared folder or file is gone
+ * altogether (renamed outside Obsidian, say, or not here yet), or a lot of
+ * files vanished at once.
+ */
+export interface DeletionHold {
+	/** Shared folders and single files that are gone. */
+	missing: string[];
+	/** The files that would be deleted for everyone. */
+	paths: string[];
 }
 
 const DELETED = "";
 const BATCH_SIZE = 50;
 /** Files larger than this keep no base copy (see FileRecord.base). */
 export const MAX_BASE_LENGTH = 100_000;
+/** Deleting this many files at once is held if it's also half the share. */
+const HOLD_MIN = 5;
+/** Deleting more files than this at once is always held. */
+const HOLD_ALWAYS = 20;
 /** How many times one pass merges and re-sends the same file. */
 const MAX_MERGE_ATTEMPTS = 3;
 
@@ -124,6 +143,8 @@ export interface SyncEngineOptions {
 	state: SyncState;
 	/** The owner code, when this device owns the share and sets its paths. */
 	ownerKey?: string;
+	/** Deletions the user said yes to; see DeletionHold. */
+	confirmed?: ReadonlySet<string>;
 	/**
 	 * Called after every round trip so progress survives a crash. The caller
 	 * stores it only when it actually changed.
@@ -155,6 +176,48 @@ export interface LocalScan {
 	changes: PushChange[];
 	/** Files whose mtime moved but whose content is still what was agreed. */
 	touched: Array<[path: string, mtime: number]>;
+	/** Set when some of the deletions in `changes` need a yes first. */
+	hold: DeletionHold | null;
+}
+
+/**
+ * Decides whether the deletions in a scan need a yes. A file that turned up
+ * elsewhere in the share with the same content was moved, not deleted.
+ */
+function findHold(
+	store: LocalStore,
+	scope: ShareScope,
+	state: SyncState,
+	changes: PushChange[],
+	confirmed: ReadonlySet<string> | undefined,
+): DeletionHold | null {
+	const arrived = new Map<string, number>();
+	for (const { path, content } of changes) {
+		if (content !== null && (state.files[path]?.hash ?? DELETED) === DELETED) {
+			const hash = hashContent(content);
+			arrived.set(hash, (arrived.get(hash) ?? 0) + 1);
+		}
+	}
+	const paths: string[] = [];
+	for (const { path, content } of changes) {
+		if (content !== null || confirmed?.has(path)) {
+			continue;
+		}
+		const hash = state.files[path]?.hash ?? DELETED;
+		const copies = arrived.get(hash) ?? 0;
+		if (copies > 0) {
+			arrived.set(hash, copies - 1);
+		} else {
+			paths.push(path);
+		}
+	}
+	const missing = [
+		...scope.folders.filter((folder) => paths.some((p) => p.startsWith(folder + "/")) && !store.hasFolder(folder)),
+		...scope.files.filter((file) => paths.includes(file)),
+	];
+	const known = Object.entries(state.files).filter(([p, rec]) => rec.hash !== DELETED && inScope(scope, p)).length;
+	const many = paths.length > HOLD_ALWAYS || (paths.length >= HOLD_MIN && paths.length * 2 >= known);
+	return missing.length > 0 || many ? { missing, paths } : null;
 }
 
 /**
@@ -166,8 +229,9 @@ export async function scanLocal(
 	scope: ShareScope,
 	state: SyncState,
 	now: () => number = () => Date.now(),
+	confirmed?: ReadonlySet<string>,
 ): Promise<LocalScan> {
-	const scan: LocalScan = { changes: [], touched: [] };
+	const scan: LocalScan = { changes: [], touched: [], hold: null };
 	const present = new Set<string>();
 	for (const file of await store.list()) {
 		if (!inScope(scope, file.path)) {
@@ -194,6 +258,7 @@ export async function scanLocal(
 			scan.changes.push({ path, content: null, baseRev: rec.rev, mtime: now() });
 		}
 	}
+	scan.hold = findHold(store, scope, state, scan.changes, confirmed);
 	return scan;
 }
 
@@ -205,11 +270,23 @@ export async function scanLocal(
  * version back. We merge the two against the version both sides last agreed
  * on (see mergeVersions), write the result here and send it again, so a
  * late edit never replaces the other side's work wholesale.
+ *
+ * When deletions need a yes first (see DeletionHold), nothing is sent or
+ * applied. The mailbox is only asked for the share's paths, in case the owner
+ * renamed the folder too.
  */
 export async function runSync(opts: SyncEngineOptions): Promise<SyncSummary> {
 	const { store, transport, scope, device, state } = opts;
 	const now = opts.now ?? (() => Date.now());
-	const summary: SyncSummary = { pushed: 0, pulled: 0, merged: 0, remoteScope: null };
+	const summary: SyncSummary = { pushed: 0, pulled: 0, merged: 0, remoteScope: null, hold: null };
+
+	const scan = await scanLocal(store, scope, state, now, opts.confirmed);
+	if (scan.hold) {
+		const response = await transport({ action: "sync", v: 3, cursor: state.cursor, device, changes: [] });
+		summary.remoteScope = response.scope ?? null;
+		summary.hold = scan.hold;
+		return summary;
+	}
 
 	// Files newly in scope may have arrived earlier and been skipped, so
 	// fetch everything again. Files already in step are skipped cheaply.
@@ -219,7 +296,6 @@ export async function runSync(opts: SyncEngineOptions): Promise<SyncSummary> {
 		state.scopeKey = key;
 	}
 
-	const scan = await scanLocal(store, scope, state, now);
 	for (const [path, mtime] of scan.touched) {
 		const rec = state.files[path];
 		if (rec) {
@@ -297,6 +373,14 @@ export async function runSync(opts: SyncEngineOptions): Promise<SyncSummary> {
 	}
 
 	return summary;
+}
+
+/** Makes the next pass fetch these files again instead of deleting them. */
+export function forgetFiles(state: SyncState, paths: string[]): void {
+	for (const path of paths) {
+		delete state.files[path];
+	}
+	state.cursor = 0;
 }
 
 /**

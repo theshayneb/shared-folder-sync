@@ -100,8 +100,19 @@ describe("a phone or tablet (background tasks off)", () => {
 	it("keeps the switch on this device only", async () => {
 		const { app, plugin, dataFile } = await startDevice({ desktop: false });
 		plugin.setBackground(true);
-		expect(app.localStorage.get("shared-folder-sync-background")).toBe("true");
+		expect(app.localStorage.get("shared-folder-sync-background")).toBe('"on"');
 		expect(dataFile.raw).not.toContain("background");
+	});
+
+	it("keeps a desktop's switch off after a restart, and 0.3.1's stored `true` on", async () => {
+		const { app, plugin } = await startDevice({ desktop: true });
+		plugin.setBackground(false);
+		const restarted = await startDevice({ desktop: true, app });
+		expect(restarted.plugin.isBackgroundOn()).toBe(false);
+
+		const phone = new FakeApp();
+		phone.saveLocalStorage("shared-folder-sync-background", true);
+		expect((await startDevice({ desktop: false, app: phone })).plugin.isBackgroundOn()).toBe(true);
 	});
 });
 
@@ -178,6 +189,122 @@ describe("the always-on desktop", () => {
 
 		await plugin.syncNow(true);
 		expect(plugin.pendingText()).toMatch(/^Shared: synced /);
+	});
+});
+
+describe("renaming a shared folder", () => {
+	const URL = "https://script.google.com/macros/s/abc/exec";
+	const EGGS = "Reference/Grocery Items/Eggs.md";
+
+	/** Whoever owns the share, with Milk and Eggs already synced. */
+	async function owner(opts: { desktop: boolean; dataFile?: FakeDataFile } = { desktop: true }) {
+		let dataFile = opts.dataFile;
+		if (!dataFile) {
+			dataFile = new FakeDataFile();
+			const mine = { value: { url: URL, ownerCode: mailbox.ownerCode() }, updatedAt: 1000 };
+			dataFile.raw = JSON.stringify(
+				serializeData({ ...emptyData(), mailbox: mine, shares: { g: groceries({ joined: false }) } }),
+			);
+		}
+		const device = await startDevice({ desktop: opts.desktop, dataFile });
+		device.app.vault.set(MILK, "milk");
+		device.app.vault.set(EGGS, "eggs");
+		await vi.advanceTimersByTimeAsync(2 * 60_000);
+		return device;
+	}
+
+	const deletionsSent = () =>
+		syncRequests().flatMap((r) => (r as { changes: Array<{ content: unknown }> }).changes).filter((c) => c.content === null);
+
+	it("moves your share along, and nobody loses a file", async () => {
+		const me = await owner();
+		const friend = await startDevice({ desktop: true });
+		await vi.advanceTimersByTimeAsync(2 * 60_000);
+		expect(friend.app.vault.files.size).toBe(2);
+
+		me.app.vault.rename("Reference/Grocery Items", "Groceries");
+		await vi.advanceTimersByTimeAsync(2 * 60_000);
+
+		expect(me.plugin.shares()[0]?.folders).toBe("Groceries");
+		expect(me.dataFile.raw).toContain('"folders":"Groceries"');
+		expect(deletionsSent()).toEqual([]);
+		expect(friend.plugin.shares()[0]?.folders).toBe("Groceries");
+		expect([...friend.app.vault.files.keys()].sort()).toEqual(
+			["Groceries/Eggs.md", "Groceries/Milk.md", EGGS, MILK].sort(),
+		);
+	});
+
+	it("follows when a folder above it is renamed", async () => {
+		const me = await owner();
+		me.app.vault.rename("Reference", "Library");
+		await vi.advanceTimersByTimeAsync(2 * 60_000);
+		expect(me.plugin.shares()[0]?.folders).toBe("Library/Grocery Items");
+		expect(deletionsSent()).toEqual([]);
+	});
+
+	it("waits when the rename reaches the desktop before the phone's settings do", async () => {
+		const desktop = await owner();
+		const phoneData = new FakeDataFile();
+		phoneData.raw = desktop.dataFile.raw;
+		const phone = await owner({ desktop: false, dataFile: phoneData });
+		phone.app.vault.rename("Reference/Grocery Items", "Groceries");
+		await vi.advanceTimersByTimeAsync(1000);
+		Platform.isDesktopApp = true; // The stub's platform is shared; the desktop acts from here on.
+
+		// Obsidian Sync brings the files as new ones and removes the old ones.
+		desktop.app.vault.set("Groceries/Milk.md", "milk");
+		desktop.app.vault.set("Groceries/Eggs.md", "eggs");
+		desktop.app.vault.delete(MILK);
+		desktop.app.vault.delete(EGGS);
+		desktop.app.vault.folders.delete("Reference/Grocery Items");
+		await vi.advanceTimersByTimeAsync(2 * 60_000);
+		expect(desktop.plugin.pendingText()).toContain("paused");
+
+		desktop.dataFile.raw = phoneData.raw;
+		await desktop.plugin.onExternalSettingsChange();
+		await vi.advanceTimersByTimeAsync(2 * 60_000);
+		expect(desktop.plugin.shares()[0]?.folders).toBe("Groceries");
+		expect(desktop.plugin.pendingText()).toContain("synced");
+		expect(deletionsSent()).toEqual([]);
+	});
+
+	it("pauses a share you joined, says so once, and recovers when the folder is back", async () => {
+		await owner();
+		const friend = await startDevice({ desktop: true });
+		await vi.advanceTimersByTimeAsync(2 * 60_000);
+		notices.length = 0;
+
+		friend.app.vault.rename("Reference/Grocery Items", "Mine");
+		await vi.advanceTimersByTimeAsync(5 * 60_000);
+		expect(friend.plugin.shares()[0]?.folders).toBe("Reference/Grocery Items");
+		expect(friend.plugin.holdText(friend.plugin.shares()[0]!)).toContain("change it back");
+		expect(notices.filter((n) => n.includes("paused"))).toHaveLength(1);
+		expect(deletionsSent()).toEqual([]);
+
+		friend.app.vault.rename("Mine", "Reference/Grocery Items");
+		await vi.advanceTimersByTimeAsync(2 * 60_000);
+		expect(friend.plugin.holdText(friend.plugin.shares()[0]!)).toBeNull();
+		expect(deletionsSent()).toEqual([]);
+	});
+
+	it("does what you answer: bring the files back, or delete them for everyone", async () => {
+		const me = await owner();
+		const wipe = () => {
+			me.app.vault.delete(MILK);
+			me.app.vault.delete(EGGS);
+			me.app.vault.folders.delete("Reference/Grocery Items");
+		};
+		wipe();
+		await vi.advanceTimersByTimeAsync(2 * 60_000);
+		await me.plugin.resolveHold("g", false);
+		expect([...me.app.vault.files.keys()].sort()).toEqual([EGGS, MILK]);
+		expect(deletionsSent()).toEqual([]);
+
+		wipe();
+		await vi.advanceTimersByTimeAsync(2 * 60_000);
+		await me.plugin.resolveHold("g", true);
+		expect(deletionsSent()).toHaveLength(2);
+		expect(me.app.vault.files.size).toBe(0);
 	});
 });
 

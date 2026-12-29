@@ -58,6 +58,22 @@ export function inScope(scope: ShareScope, path: string): boolean {
 	return scope.folders.some((folder) => path.startsWith(folder + "/"));
 }
 
+/**
+ * A share's path list after `oldPath` was renamed or moved to `newPath`:
+ * entries naming it, or anything inside it, follow. Returns null when the
+ * list doesn't mention it, or when the new path can't be shared.
+ */
+export function renameInPathList(text: string, oldPath: string, newPath: string): string | null {
+	const paths = parsePathList(text);
+	const moved = paths.map((path) =>
+		path === oldPath || path.startsWith(oldPath + "/") ? newPath + path.slice(oldPath.length) : path,
+	);
+	if (moved.every((path, i) => path === paths[i]) || !moved.every(isSafePath)) {
+		return null;
+	}
+	return [...new Set(moved)].join("\n");
+}
+
 /** A stable string for comparing two scopes. */
 export function scopeKey(scope: ShareScope): string {
 	return JSON.stringify({ folders: scope.folders, files: scope.files });

@@ -71,6 +71,9 @@ export class FakeVault {
 		file.content = content;
 		file.stat = { mtime: Date.now() };
 		this.files.set(path, file);
+		for (let cut = path.lastIndexOf("/"); cut > 0; cut = path.lastIndexOf("/", cut - 1)) {
+			this.folders.add(path.slice(0, cut));
+		}
 		this.trigger(existing ? "modify" : "create", file);
 	}
 
@@ -97,6 +100,26 @@ export class FakeVault {
 	createFolder(path: string) {
 		this.folders.add(path);
 		return Promise.resolve();
+	}
+	/** Moves a folder or file, firing the events Obsidian does: the folder's, then each file's. */
+	rename(oldPath: string, newPath: string) {
+		const inside = (p: string) => p === oldPath || p.startsWith(oldPath + "/");
+		const isFolder = this.folders.has(oldPath);
+		for (const folder of [...this.folders].filter(inside)) {
+			this.folders.delete(folder);
+			this.folders.add(newPath + folder.slice(oldPath.length));
+		}
+		const moved = [...this.files.values()].filter((f) => inside(f.path));
+		const from = moved.map((f) => f.path);
+		for (const file of moved) {
+			this.files.delete(file.path);
+			file.path = newPath + file.path.slice(oldPath.length);
+			this.files.set(file.path, file);
+		}
+		if (isFolder) {
+			this.trigger("rename", new TFolder(newPath), oldPath);
+		}
+		moved.forEach((file, i) => this.trigger("rename", file, from[i]));
 	}
 	delete(path: string) {
 		const file = this.files.get(path);
@@ -133,8 +156,9 @@ export class FakeApp {
 		const raw = this.localStorage.get(key);
 		return raw === undefined ? null : JSON.parse(raw);
 	}
+	/** Like Obsidian (checked in 1.15.1), removes the key for any falsy value, `false` included. */
 	saveLocalStorage(key: string, data: unknown): void {
-		if (data === null) {
+		if (!data) {
 			this.localStorage.delete(key);
 		} else {
 			this.localStorage.set(key, JSON.stringify(data));

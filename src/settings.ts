@@ -187,6 +187,25 @@ export class SharedFolderSyncSettingTab extends PluginSettingTab {
 			});
 		}
 
+		const holdText = background ? plugin.holdText(share) : null;
+		if (holdText !== null) {
+			new Setting(block)
+				.setName("Deletions on hold")
+				.setDesc(holdText)
+				.addButton((button) =>
+					button.setButtonText("Bring them back").onClick(async () => {
+						await plugin.resolveHold(share.id, false);
+						this.display();
+					}),
+				)
+				.addButton((button) =>
+					confirmButton(button, "Delete for everyone", async () => {
+						await plugin.resolveHold(share.id, true);
+						this.display();
+					}),
+				);
+		}
+
 		new Setting(block)
 			.setName("Name")
 			.setDesc(share.joined ? "Shared with you. The name is only shown here." : "Shown in the invite.")

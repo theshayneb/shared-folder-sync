@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ShareScope } from "../src/scope";
-import { emptyState, LocalStore, runSync, scanLocal, SyncState, Transport } from "../src/sync-engine";
+import { emptyState, forgetFiles, LocalStore, runSync, scanLocal, SyncState, Transport } from "../src/sync-engine";
 import { createMailbox } from "./mailbox-harness";
 
 const SCOPE: ShareScope = {
@@ -20,6 +20,8 @@ const tick = () => (clock += 1000);
 /** An in-memory vault whose writes get a fresh mtime, like real files. */
 class MemoryVault implements LocalStore {
 	files = new Map<string, { content: string; mtime: number }>();
+	/** Folders that were taken away; any other folder counts as there. */
+	gone = new Set<string>();
 	/** Runs inside the next write, to simulate an edit landing mid-sync. */
 	onWrite: (() => void) | null = null;
 
@@ -28,6 +30,9 @@ class MemoryVault implements LocalStore {
 	}
 	get(path: string) {
 		return this.files.get(path)?.content ?? null;
+	}
+	hasFolder(path: string) {
+		return !this.gone.has(path);
 	}
 	list() {
 		return Promise.resolve([...this.files].map(([path, f]) => ({ path, mtime: f.mtime })));
@@ -53,6 +58,7 @@ class Device {
 	state: SyncState = emptyState();
 	scope: ShareScope = SCOPE;
 	ownerKey: string | undefined;
+	confirmed: Set<string> | undefined;
 	constructor(
 		private readonly transport: Transport,
 		private readonly name: string,
@@ -65,6 +71,7 @@ class Device {
 			device: this.name,
 			state: this.state,
 			ownerKey: this.ownerKey,
+			confirmed: this.confirmed,
 			saveState: () => Promise.resolve(),
 			now: tick,
 		});
@@ -294,5 +301,105 @@ describe("sharing a grocery folder between two vaults", () => {
 		const before = JSON.stringify(me.state);
 		expect((await scanLocal(me.vault, SCOPE, me.state)).changes.map((c) => c.path).sort()).toEqual([MILK, BASE].sort());
 		expect(JSON.stringify(me.state)).toBe(before);
+	});
+});
+
+describe("deletions that look like a mistake", () => {
+	const FOLDER = "Reference/Grocery Items";
+	const item = (i: number) => `${FOLDER}/Item ${i}.md`;
+
+	async function pairWith(count: number) {
+		const pair = setupPair();
+		for (let i = 0; i < count; i++) {
+			pair.me.vault.set(item(i), `item ${i}`);
+		}
+		await pair.me.sync();
+		await pair.roommate.sync();
+		return pair;
+	}
+
+	function loseFolder(device: Device) {
+		device.vault.files.clear();
+		device.vault.gone.add(FOLDER);
+	}
+
+	it("sends nothing when the shared folder is gone, however few files it held", async () => {
+		const { me, roommate } = await pairWith(1);
+		loseFolder(me);
+		const summary = await me.sync();
+		expect(summary.hold).toEqual({ missing: [FOLDER], paths: [item(0)] });
+		expect(summary.pushed).toBe(0);
+		await roommate.sync();
+		expect(roommate.vault.get(item(0))).toBe("item 0");
+	});
+
+	it("applies nothing while held, so the old folder doesn't come back half full", async () => {
+		const { me, roommate } = await pairWith(2);
+		loseFolder(me);
+		roommate.vault.set(item(9), "new");
+		await roommate.sync();
+		await me.sync();
+		await me.sync();
+		expect(me.vault.files.size).toBe(0);
+		expect((await me.sync()).hold).not.toBeNull();
+	});
+
+	it("deletes for everyone once confirmed", async () => {
+		const { me, roommate } = await pairWith(3);
+		loseFolder(me);
+		me.confirmed = new Set((await me.sync()).hold?.paths);
+		expect(await me.sync()).toMatchObject({ pushed: 3, hold: null });
+		await roommate.sync();
+		expect(roommate.vault.files.size).toBe(0);
+	});
+
+	it("brings the files back when asked", async () => {
+		const { me } = await pairWith(3);
+		loseFolder(me);
+		const { hold } = await me.sync();
+		forgetFiles(me.state, hold?.paths ?? []);
+		expect(await me.sync()).toMatchObject({ pulled: 3, hold: null });
+		expect(me.vault.get(item(2))).toBe("item 2");
+	});
+
+	it("holds a single shared file that's gone", async () => {
+		const { me } = setupPair();
+		me.vault.set(BASE, "v1");
+		await me.sync();
+		await me.vault.remove(BASE);
+		expect((await me.sync()).hold?.missing).toEqual([BASE]);
+	});
+
+	it("holds many deletions at once but lets a few through", async () => {
+		const { me } = await pairWith(12);
+		for (let i = 0; i < 4; i++) {
+			await me.vault.remove(item(i));
+		}
+		expect(await me.sync()).toMatchObject({ pushed: 4, hold: null });
+		for (let i = 4; i < 9; i++) {
+			await me.vault.remove(item(i));
+		}
+		expect((await me.sync()).hold?.paths).toHaveLength(5);
+	});
+
+	it("doesn't mistake moving a subfolder for deleting it", async () => {
+		const { me, roommate } = await pairWith(30);
+		for (let i = 0; i < 30; i++) {
+			await me.vault.remove(item(i));
+			me.vault.set(`${FOLDER}/Moved/Item ${i}.md`, `item ${i}`);
+		}
+		expect((await me.sync()).hold).toBeNull();
+		await roommate.sync();
+		expect(roommate.vault.files.size).toBe(30);
+		expect(roommate.vault.get(`${FOLDER}/Moved/Item 3.md`)).toBe("item 3");
+	});
+
+	it("still learns the owner's new paths while held", async () => {
+		const { mailbox, me, roommate } = await pairWith(1);
+		loseFolder(roommate);
+		me.ownerKey = mailbox.ownerCode();
+		me.scope = { folders: ["Groceries"], files: [] };
+		await me.sync();
+		expect(await roommate.sync()).toMatchObject({ remoteScope: me.scope, hold: { missing: [FOLDER] } });
 	});
 });

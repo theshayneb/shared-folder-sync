@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { decodeInvite, encodeInvite } from "../src/invite";
-import { inScope, parsePathList } from "../src/scope";
+import { inScope, parsePathList, renameInPathList } from "../src/scope";
 
 describe("shared paths", () => {
 	it("accepts paths typed with Windows backslashes and stray slashes", () => {
@@ -16,6 +16,20 @@ describe("shared paths", () => {
 		expect(inScope(scope, "Reference/Grocery Items/Sub/Eggs.md")).toBe(true);
 		expect(inScope(scope, "Reference/Grocery Items/photo.png")).toBe(false);
 		expect(inScope(scope, "Reference/Grocery Items Old/Milk.md")).toBe(false);
+	});
+});
+
+describe("following a rename", () => {
+	it("updates the folder itself and anything listed inside it", () => {
+		expect(renameInPathList("Lists\nLists/Food\nOther", "Lists", "Home/Lists")).toBe(
+			"Home/Lists\nHome/Lists/Food\nOther",
+		);
+	});
+
+	it("leaves unrelated, look-alike and unshareable paths alone", () => {
+		expect(renameInPathList("Lists", "Lists/Milk.md", "Lists/Oat milk.md")).toBeNull();
+		expect(renameInPathList("Lists Old", "Lists", "New")).toBeNull();
+		expect(renameInPathList("Lists", "Lists", ".hidden")).toBeNull();
 	});
 });
 

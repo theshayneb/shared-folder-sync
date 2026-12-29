@@ -22,6 +22,10 @@ export class VaultStore implements LocalStore {
 		return file ? this.app.vault.read(file) : null;
 	}
 
+	hasFolder(path: string): boolean {
+		return this.app.vault.getFolderByPath(path) !== null;
+	}
+
 	async write(path: string, content: string): Promise<void> {
 		const existing = this.app.vault.getFileByPath(path);
 		if (existing) {

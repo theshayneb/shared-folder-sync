@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.2
+
+- Fixes renaming a shared folder deleting its files for everyone else. A share
+  you own now follows its folder or single file when you rename or move it.
+- A share pauses and asks before sending deletions when a shared folder or
+  file is gone, or many files vanish at once. You can bring them back or
+  delete them for everyone. Everyone in a share needs this version for their
+  own renames to be safe.
+- Fixes **Run background tasks on this device** turning itself back on when
+  Obsidian restarts. If you had turned it off, turn it off once more.
+
 ## 0.3.1
 
 - Fixes the plugin's settings file syncing every 30 seconds while any

@@ -33,6 +33,14 @@ Works on desktop, Android and iPhone.
 - **Deletes:** deleting a shared note deletes it for everyone in the share. It
   goes to Obsidian's trash on their side, so it can be recovered. If one
   person deletes a note while another edits it, the edit wins.
+- **Renaming a shared folder:** if you own the share, it follows the folder to
+  its new name or place. The others get the files at the new path, and their
+  old copy stays where it was, no longer shared. If someone shared the folder
+  with you, keep it where it is: renaming it pauses the share in your vault.
+- **Many deletions at once:** if a shared folder or single file is gone, or at
+  least 5 files making up half the share (or more than 20) vanish at once, the
+  share pauses. Its settings then offer **Bring them back** and **Delete for
+  everyone**. Nothing is deleted for the others until you choose.
 - **Conflict copies:** if Obsidian Sync makes a `(Conflicted copy …)` file
   inside a shared folder, it stays in your vault and isn't shared.
 

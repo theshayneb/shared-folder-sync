@@ -15,9 +15,9 @@ import {
 	emptyData,
 } from "./config";
 import { encodeInvite, Invite } from "./invite";
-import { inScope, parsePathList, ShareScope, scopeKey } from "./scope";
+import { inScope, parsePathList, renameInPathList, ShareScope, scopeKey } from "./scope";
 import { SharedFolderSyncSettingTab } from "./settings";
-import { emptyState, runSync, scanLocal, SyncState } from "./sync-engine";
+import { DeletionHold, emptyState, forgetFiles, runSync, scanLocal, SyncState } from "./sync-engine";
 import { createShare, createTransport, MailboxError, pingMailbox, revokeShare } from "./transport";
 import { VaultStore } from "./vault-store";
 
@@ -108,8 +108,12 @@ export default class SharedFolderSyncPlugin extends Plugin {
 	private lastVaultChange = 0;
 	private waitingForSettle = false;
 	private pendingCount = 0;
+	private pausedCount = 0;
 	private lastSynced: number | null = null;
 	private statuses = new Map<string, string>();
+	/** Shares paused because their deletions need a yes, and the yeses given. */
+	private holds = new Map<string, DeletionHold>();
+	private confirmed = new Map<string, Set<string>>();
 	private lastErrorShown = new Map<string, string>();
 	private statusBarEl: HTMLElement | null = null;
 	private settingTab: SharedFolderSyncSettingTab | null = null;
@@ -141,6 +145,9 @@ export default class SharedFolderSyncPlugin extends Plugin {
 
 		const onVaultChange = (file: TAbstractFile, oldPath?: string) => {
 			this.lastVaultChange = Date.now();
+			if (oldPath !== undefined) {
+				this.followRename(oldPath, file.path);
+			}
 			const touched = this.shares().some((share) => {
 				const scope = this.scopeOf(share);
 				return inScope(scope, file.path) || (oldPath !== undefined && inScope(scope, oldPath));
@@ -206,6 +213,30 @@ export default class SharedFolderSyncPlugin extends Plugin {
 	isOwnedShare(share: ShareConfig): boolean {
 		const { url, ownerCode } = this.data.mailbox.value;
 		return ownerCode !== "" && share.webAppUrl === url;
+	}
+
+	/**
+	 * Keeps your own shares pointing at a folder or file you renamed or moved.
+	 * Without this the old path looks like everything in it was deleted. A
+	 * joined share's paths belong to its owner, so there the hold on
+	 * deletions steps in instead.
+	 */
+	private followRename(oldPath: string, newPath: string): void {
+		for (const share of this.shares()) {
+			if (share.joined) {
+				continue;
+			}
+			const folders = renameInPathList(share.folders, oldPath, newPath);
+			const files = renameInPathList(share.files, oldPath, newPath);
+			if (folders === null && files === null) {
+				continue;
+			}
+			void this.updateShare(share.id, {
+				...(folders === null ? {} : { folders }),
+				...(files === null ? {} : { files }),
+			}).then(() => this.settingTab?.refresh());
+			new Notice(`${share.name} now shares ${newPath}. Its old copy stays in the other vaults.`);
+		}
 	}
 
 	private hasMailbox(): boolean {
@@ -288,17 +319,23 @@ export default class SharedFolderSyncPlugin extends Plugin {
 	 * Whether this device talks to the mailbox on its own. Stored on this
 	 * device only. Defaults to on for desktops, and on for a phone or tablet
 	 * where Obsidian Sync is off, since nothing else would bring changes there.
+	 *
+	 * Stored as "on" or "off": Obsidian removes a stored `false`, so the
+	 * switch came back on after a restart. Up to 0.3.1 `true` was stored.
 	 */
 	isBackgroundOn(): boolean {
 		const stored: unknown = this.app.loadLocalStorage(BACKGROUND_KEY);
-		if (typeof stored === "boolean") {
-			return stored;
+		if (stored === "on" || stored === true) {
+			return true;
+		}
+		if (stored === "off") {
+			return false;
 		}
 		return Platform.isDesktopApp || coreSync(this.app)?.enabled === false;
 	}
 
 	setBackground(on: boolean): void {
-		this.app.saveLocalStorage(BACKGROUND_KEY, on);
+		this.app.saveLocalStorage(BACKGROUND_KEY, on ? "on" : "off");
 		this.restartInterval();
 		if (on) {
 			this.requestAutoSync();
@@ -342,8 +379,54 @@ export default class SharedFolderSyncPlugin extends Plugin {
 		if (!this.canSync(share)) {
 			return "Add at least one folder or file to start sharing.";
 		}
+		if (this.holds.has(share.id)) {
+			return "Paused until you decide about the deletions above.";
+		}
 		const status = this.statuses.get(share.id) ?? "Not synced yet.";
 		return this.waitingForSettle ? `${status} Waiting for Obsidian Sync to finish…` : status;
+	}
+
+	/** Why a share is paused and what to do about it, or null when it isn't. */
+	holdText(share: ShareConfig): string | null {
+		const hold = this.holds.get(share.id);
+		if (!hold) {
+			return null;
+		}
+		const count = hold.paths.length === 1 ? "1 shared file is" : `${hold.paths.length} shared files are`;
+		const fix =
+			hold.missing.length === 0
+				? ""
+				: share.joined
+					? ` If you renamed or moved ${hold.missing.join(", ")}, change it back.`
+					: ` If you renamed or moved ${hold.missing.join(", ")}, enter the new path below.`;
+		return `${count} no longer here. Nothing has been deleted for the others.${fix}`;
+	}
+
+	/** Answers a hold: delete the files for everyone, or bring them back here. */
+	async resolveHold(id: string, deleteForEveryone: boolean): Promise<void> {
+		const hold = this.holds.get(id);
+		if (!hold) {
+			return;
+		}
+		if (deleteForEveryone) {
+			this.confirmed.set(id, new Set(hold.paths));
+		} else {
+			forgetFiles(this.stateFor(id), hold.paths);
+			this.saveState(id);
+		}
+		await this.syncNow(true, id);
+	}
+
+	private setHold(id: string, hold: DeletionHold | null): void {
+		const before = JSON.stringify(this.holds.get(id) ?? null);
+		if (hold) {
+			this.holds.set(id, hold);
+		} else {
+			this.holds.delete(id);
+		}
+		if (JSON.stringify(hold) !== before) {
+			this.settingTab?.refresh();
+		}
 	}
 
 	/** Automatic syncing: only with background tasks on, and once Sync has settled. */
@@ -420,6 +503,7 @@ export default class SharedFolderSyncPlugin extends Plugin {
 		try {
 			let pushed = 0;
 			let pulled = 0;
+			let hold: DeletionHold | null = null;
 			// The second pass runs only when the owner changed the paths.
 			for (let pass = 0; pass < 2; pass++) {
 				const share = entry();
@@ -434,12 +518,14 @@ export default class SharedFolderSyncPlugin extends Plugin {
 					scope,
 					device: this.deviceId,
 					state: this.stateFor(id),
+					confirmed: this.confirmed.get(id),
 					ownerKey:
 						this.isOwnedShare(config) && !share.joined ? this.data.mailbox.value.ownerCode : undefined,
 					saveState: () => Promise.resolve(this.saveState(id)),
 				});
 				pushed += summary.pushed + summary.merged;
 				pulled += summary.pulled;
+				hold = summary.hold;
 				const remote = summary.remoteScope;
 				if (!share.joined || !remote || scopeKey(remote) === scopeKey(scope)) {
 					break;
@@ -449,6 +535,17 @@ export default class SharedFolderSyncPlugin extends Plugin {
 					files: remote.files.join("\n"),
 				});
 			}
+			const wasHeld = this.holds.has(id);
+			this.setHold(id, hold);
+			if (hold) {
+				if (manual || !wasHeld) {
+					new Notice(
+						`${name} is paused: ${hold.paths.length} shared ${hold.paths.length === 1 ? "file is" : "files are"} missing here. Open the plugin's settings to decide what happens to them.`,
+					);
+				}
+				return;
+			}
+			this.confirmed.delete(id);
 			this.lastSynced = Date.now();
 			this.statuses.set(id, `Last synced ${new Date(this.lastSynced).toLocaleTimeString()}.`);
 			this.lastErrorShown.delete(id);
@@ -540,22 +637,31 @@ export default class SharedFolderSyncPlugin extends Plugin {
 	/** Counts local edits not yet sent, for the status bar. */
 	private async countPending(): Promise<void> {
 		let count = 0;
+		let paused = 0;
 		if (this.isBackgroundOn()) {
 			for (const share of this.shares()) {
 				if (this.canSync(share)) {
 					const scope = this.scopeOf(share);
 					const scan = await scanLocal(new VaultStore(this.app, scope), scope, this.stateFor(share.id));
-					count += scan.changes.length;
+					if (scan.hold) {
+						paused++;
+					} else {
+						count += scan.changes.length;
+					}
 				}
 			}
 		}
 		this.pendingCount = count;
+		this.pausedCount = paused;
 		this.updateStatusBar();
 	}
 
 	pendingText(): string {
 		if (!this.isBackgroundOn() || this.shares().length === 0) {
 			return "";
+		}
+		if (this.pausedCount > 0) {
+			return "Shared: paused, files are missing";
 		}
 		if (this.pendingCount > 0) {
 			const noun = this.pendingCount === 1 ? "change" : "changes";
@@ -666,6 +772,8 @@ export default class SharedFolderSyncPlugin extends Plugin {
 		this.savedStates.delete(share.id);
 		this.app.saveLocalStorage(stateKey(share.id), null);
 		this.statuses.delete(share.id);
+		this.holds.delete(share.id);
+		this.confirmed.delete(share.id);
 		await this.persist();
 		new Notice(`Removed ${share.name}. Its files stay in your vault.`);
 	}
