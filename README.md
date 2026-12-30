@@ -115,12 +115,12 @@ refuses every request that doesn't carry a valid code.
 
 Do this once per person, or per group, you want to share with.
 
-1. Under **New share**, type a name (for example *Groceries*) and click
+1. Under **Add a share → Create a share**, type a name (for example *Groceries*) and click
    **Create**.
 2. In the new share, fill in its paths, one per line, from the vault root:
    - **Folders**: `Reference/Grocery Items`
    - **Single files**: `Utilities/Bases/ShoppingList.base`
-3. Click **Sync now**. The first sync uploads the share's notes.
+3. Click **Send changes now**. The first sync uploads the share's notes.
 4. Click **Copy invite** and send the invite to that person privately, such
    as in a direct message. Anyone with the invite can edit that share's
    notes, and nothing else.
@@ -132,7 +132,7 @@ everyone in each share that holds it.
 
 1. Install BRAT and this plugin the same way, and enable it.
 2. Open **Settings → Shared Folder Sync**, paste the invite into
-   **Join with an invite** and click **Join**.
+   **Add a share → Join with an invite** and click **Join**.
 
 The share's folders and files appear at the same paths as in your vault. If
 you later change a share's folders or files, everyone who joined it follows
@@ -198,7 +198,8 @@ keep working. To cut off a share code, delete that share.
 - Google limits how much Apps Script can run each day on a free account. One
   always-on device per person checking every 30 seconds stays well within
   that. If syncs
-  start failing late in the day, raise the interval in settings.
+  start failing late in the day, raise the interval under **Advanced** in
+  settings.
 - Deleted notes are remembered in the mailbox as tombstones. For a grocery
   list the mailbox file stays small.
 

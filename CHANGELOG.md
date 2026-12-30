@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.3
+
+- The settings page has the same layout as the owner's other plugins: every
+  heading folds, each device remembers which ones you've folded, and **Expand
+  all** and **Collapse all** are at the top. Nothing you've set changes.
+- **Join with an invite** and **Create a share** are together under **Add a
+  share**. How often to check for changes is under **Advanced**.
+- A share waiting for your answer about deletions says so on its heading and
+  is always open.
+- On a phone, a share's buttons wrap instead of running off the screen.
+
 ## 0.3.2
 
 - Fixes renaming a shared folder deleting its files for everyone else. A share

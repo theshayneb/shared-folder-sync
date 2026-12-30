@@ -2,6 +2,7 @@ import { App, ButtonComponent, Notice, PluginSettingTab, Setting } from "obsidia
 import { MIN_INTERVAL_SECONDS, ShareConfig } from "./config";
 import { decodeInvite } from "./invite";
 import type SharedFolderSyncPlugin from "./main";
+import { FoldingHeadings } from "./settings-headings";
 
 /** Turns a button into a two-step confirm so one stray tap can't delete. */
 function confirmButton(button: ButtonComponent, label: string, onConfirm: () => Promise<void>) {
@@ -26,12 +27,14 @@ function confirmButton(button: ButtonComponent, label: string, onConfirm: () => 
 export class SharedFolderSyncSettingTab extends PluginSettingTab {
 	private joinText = "";
 	private newShareName = "";
+	private readonly headings: FoldingHeadings;
 
 	constructor(
 		app: App,
 		private readonly plugin: SharedFolderSyncPlugin,
 	) {
 		super(app, plugin);
+		this.headings = new FoldingHeadings(app, ["advanced"]);
 	}
 
 	/**
@@ -54,9 +57,12 @@ export class SharedFolderSyncSettingTab extends PluginSettingTab {
 		const { containerEl, plugin } = this;
 		const background = plugin.isBackgroundOn();
 		containerEl.empty();
+		this.headings.begin(containerEl);
 
-		new Setting(containerEl).setName("This device").setHeading();
-		new Setting(containerEl)
+		const device = this.headings.add(containerEl, "device", "This device", {
+			desc: "Not synced, so each device can be set differently.",
+		});
+		new Setting(device)
 			.setName("Run background tasks on this device")
 			.setDesc(
 				"Talks to the mailbox: checks for changes, sends your edits and writes incoming notes. Turn this on for one always-on device. Your other devices get shared notes through Obsidian Sync. Saved on this device only.",
@@ -68,7 +74,20 @@ export class SharedFolderSyncSettingTab extends PluginSettingTab {
 				}),
 			);
 
-		new Setting(containerEl)
+		const sharesEl = this.headings.add(containerEl, "shares", "Shares");
+		const shares = plugin.shares();
+		if (shares.length === 0) {
+			sharesEl.createEl("p", {
+				text: "No shares yet. Create one below, or join one with an invite.",
+				cls: "setting-item-description",
+			});
+		}
+		for (const share of shares) {
+			this.displayShare(sharesEl, share, background);
+		}
+
+		const add = this.headings.add(containerEl, "add", "Add a share");
+		new Setting(add)
 			.setName("Join with an invite")
 			.setDesc("Paste an invite someone sent you. Each invite adds one share.")
 			.addText((text) =>
@@ -88,22 +107,9 @@ export class SharedFolderSyncSettingTab extends PluginSettingTab {
 				}),
 			);
 
-		new Setting(containerEl).setName("Shares").setHeading();
-		const shares = plugin.shares();
-		if (shares.length === 0) {
-			containerEl.createEl("p", {
-				text: "No shares yet. Create one below, or join one with an invite.",
-				cls: "setting-item-description",
-			});
-		}
-		for (const share of shares) {
-			this.displayShare(containerEl, share, background);
-		}
-
-		new Setting(containerEl).setName("New share").setHeading();
 		const { url, ownerCode } = plugin.data.mailbox.value;
 		const hasMailbox = url !== "" && ownerCode !== "";
-		new Setting(containerEl)
+		new Setting(add)
 			.setName("Create a share")
 			.setDesc(
 				hasMailbox
@@ -131,8 +137,10 @@ export class SharedFolderSyncSettingTab extends PluginSettingTab {
 					}),
 			);
 
-		new Setting(containerEl).setName("Your mailbox").setHeading();
-		new Setting(containerEl)
+		const mailbox = this.headings.add(containerEl, "mailbox", "Your mailbox", {
+			desc: "Only needed to create shares, not to join one.",
+		});
+		new Setting(mailbox)
 			.setName("Web app URL")
 			.setDesc("The address shown after you deploy the mailbox script. It ends in /exec.")
 			.addText((text) =>
@@ -141,7 +149,7 @@ export class SharedFolderSyncSettingTab extends PluginSettingTab {
 					.setValue(url)
 					.onChange((value) => void plugin.setMailbox({ url: value.trim() })),
 			);
-		new Setting(containerEl)
+		new Setting(mailbox)
 			.setName("Owner code")
 			.setDesc(
 				"Printed when you run setup in the mailbox script. Lets this vault create and delete shares. Never send it to anyone.",
@@ -157,8 +165,8 @@ export class SharedFolderSyncSettingTab extends PluginSettingTab {
 			);
 
 		if (background) {
-			new Setting(containerEl).setName("Syncing").setHeading();
-			new Setting(containerEl)
+			const advanced = this.headings.add(containerEl, "advanced", "Advanced");
+			new Setting(advanced)
 				.setName("Check for changes every (seconds)")
 				.setDesc(
 					`Edits in shared files also sync shortly after you make them, once Obsidian Sync has finished. Minimum ${MIN_INTERVAL_SECONDS}.`,
@@ -177,8 +185,13 @@ export class SharedFolderSyncSettingTab extends PluginSettingTab {
 	private displayShare(containerEl: HTMLElement, share: ShareConfig, background: boolean): void {
 		const { plugin } = this;
 		const owned = plugin.isOwnedShare(share);
-		const block = containerEl.createDiv({ cls: "shared-folder-sync-share" });
-		new Setting(block).setName(share.name).setHeading();
+		const holdText = background ? plugin.holdText(share) : null;
+		// A share waiting for an answer is always open, even if you folded it.
+		const block = this.headings.add(containerEl, `shares/${share.id}`, share.name, {
+			nested: true,
+			desc: holdText === null ? undefined : "Paused: deletions on hold.",
+			forceOpen: holdText !== null,
+		});
 
 		if (!background) {
 			block.createEl("p", {
@@ -187,10 +200,10 @@ export class SharedFolderSyncSettingTab extends PluginSettingTab {
 			});
 		}
 
-		const holdText = background ? plugin.holdText(share) : null;
 		if (holdText !== null) {
 			new Setting(block)
 				.setName("Deletions on hold")
+				.setClass("shared-folder-sync-button-row")
 				.setDesc(holdText)
 				.addButton((button) =>
 					button.setButtonText("Bring them back").onClick(async () => {
@@ -241,7 +254,10 @@ export class SharedFolderSyncSettingTab extends PluginSettingTab {
 					.onChange((value) => void plugin.updateShare(share.id, { files: value }, true)),
 			);
 
-		const status = new Setting(block).setName("Status").setDesc(plugin.statusText(share));
+		const status = new Setting(block)
+			.setName("Status")
+			.setDesc(plugin.statusText(share))
+			.setClass("shared-folder-sync-button-row");
 		if (background) {
 			status.addButton((button) =>
 				button.setButtonText("Send changes now").onClick(async () => {

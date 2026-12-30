@@ -1,0 +1,92 @@
+/*
+ * Headings fold the settings under them. What's inside a heading lines up with
+ * the heading's text, one step further in per level. Obsidian pads headings but
+ * not the rows under them, so its padding is taken off.
+ */
+.vertical-tab-content .setting-item.setting-item-heading.shared-folder-sync-settings-heading {
+  padding: var(--size-4-1) 0;
+  margin: var(--size-4-3) 0 var(--size-4-2);
+}
+
+.vertical-tab-content .setting-item.setting-item-heading.shared-folder-sync-settings-heading.is-nested {
+  margin-top: var(--size-4-1);
+}
+
+.vertical-tab-content .setting-item.setting-item-heading.shared-folder-sync-settings-heading.is-collapsed {
+  margin-bottom: 0;
+}
+
+.shared-folder-sync-settings-heading .setting-item-info {
+  cursor: pointer;
+  user-select: none;
+}
+
+.shared-folder-sync-settings-heading .setting-item-info:focus-visible {
+  box-shadow: 0 0 0 2px var(--background-modifier-border-focus);
+  border-radius: var(--radius-s);
+}
+
+.shared-folder-sync-settings-heading .setting-item-name {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+}
+
+.shared-folder-sync-settings-heading.is-nested .setting-item-name {
+  font-size: var(--font-ui-small);
+}
+
+.shared-folder-sync-settings-heading .setting-item-description {
+  font-size: var(--font-ui-smaller);
+  padding-inline-start: calc(var(--icon-s) + var(--size-4-2));
+}
+
+/* In line with the switches of the settings below it. */
+.shared-folder-sync-settings-heading .setting-item-control {
+  padding-inline-start: var(--size-4-2);
+  padding-inline-end: var(--size-4-4);
+}
+
+.shared-folder-sync-settings-chevron {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-muted);
+  transition: transform 120ms ease;
+}
+
+.shared-folder-sync-settings-chevron svg {
+  width: var(--icon-s);
+  height: var(--icon-s);
+}
+
+.shared-folder-sync-settings-heading.is-collapsed .shared-folder-sync-settings-chevron {
+  transform: rotate(-90deg);
+}
+
+.shared-folder-sync-settings-body {
+  margin-inline-start: calc(var(--icon-s) + var(--size-4-2));
+}
+
+/* Phones: less room, so a smaller step. */
+.is-phone .shared-folder-sync-settings-body {
+  margin-inline-start: var(--size-4-2);
+}
+
+.is-phone .shared-folder-sync-settings-heading {
+  flex-direction: row;
+  align-items: center;
+}
+
+.is-phone .shared-folder-sync-settings-heading .setting-item-control {
+  width: auto;
+}
+
+.shared-folder-sync-settings-buttons {
+  display: flex;
+  gap: var(--size-4-2);
+}
+
+/* A share's buttons wrap onto a second line on a phone instead of running off the screen. */
+.is-phone .shared-folder-sync-button-row .setting-item-control {
+  flex-wrap: wrap;
+}
